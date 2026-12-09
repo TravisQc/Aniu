@@ -233,7 +233,8 @@ class IntradayRequest(StockMarketRequest):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        _choice(self.days, "days", (1, 5))
+        if type(self.days) is not int or self.days not in (1, 5):
+            raise InvalidStockRequest("days 必须为：1、5。")
         _integer(self.limit, "limit", 1, 300)
 
 

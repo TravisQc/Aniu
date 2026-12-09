@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import cast
 
+from backend.agent.tools.arguments import integer_argument
 from backend.agent.tools.registry import ToolRegistry
 from backend.infra.integrations.tool_policy import SideEffectLevel
 from backend.llm import AbortSignal, ProviderJsonObject, ToolDefinition
@@ -44,6 +45,7 @@ _SYMBOL_PATTERN = (
     r"^(?:(?:600|601|603|605|688)\d{3}(?:\.SH)?|"
     r"(?:000|001|002|003|300|301)\d{3}(?:\.SZ)?)$"
 )
+_INTEGER_ARGUMENTS = frozenset({"days", "index", "limit", "page", "top"})
 
 
 def _symbol_property() -> dict[str, str]:
@@ -108,9 +110,14 @@ def _action_arguments(
 
 
 def _build_request[T](factory: Callable[..., T], values: dict[str, object]) -> T:
-    """Build a dataclass only after its action-specific input keys are closed."""
+    """Normalize integer-valued tool arguments before request validation."""
 
-    return factory(**cast(Any, values))
+    arguments = values.copy()
+    for name in _INTEGER_ARGUMENTS & arguments.keys():
+        number = integer_argument(arguments[name])
+        if number is not None:
+            arguments[name] = number
+    return factory(**arguments)
 
 
 def _with_symbol(symbol: str, values: dict[str, object]) -> dict[str, object]:
@@ -215,20 +222,16 @@ class StockIntradayTool(_PublicStockTool):
             ),
         }
 
-    async def run(self, symbol: str, days: int = 1, limit: int = 120) -> object:
-        return await self._execute(
-            _build_request(
-                IntradayRequest,
-                {"symbol": symbol, "days": days, "limit": limit},
-            ),
-            None,
-        )
+    async def run(
+        self, symbol: str, days: int | float = 1, limit: int | float = 120
+    ) -> object:
+        return await self.run_with_abort(symbol, days, limit, abort_signal=None)
 
     async def run_with_abort(
         self,
         symbol: str,
-        days: int = 1,
-        limit: int = 120,
+        days: int | float = 1,
+        limit: int | float = 120,
         *,
         abort_signal: AbortSignal | None,
     ) -> object:

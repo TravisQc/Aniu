@@ -110,6 +110,30 @@ def test_projection_excludes_prompt_inputs_and_raw_tool_payloads() -> None:
         assert private not in serialized
 
 
+def test_projection_keeps_recorded_model_size_when_tool_fails_before_http() -> None:
+    trace = _trace_with_steps(
+        [
+            TraceStep(
+                step_id="tool:kline",
+                type="tool",
+                title="K 线走势",
+                status="failed",
+                data={
+                    "tool_name": "query_kline",
+                    "error": "raw-tool-error",
+                    "model_content_characters": 72,
+                },
+            ),
+        ]
+    )
+
+    projected = project_run_trace(trace)
+    tool_call = projected["stages"][0]["steps"][0]["tool_call"]
+    assert tool_call["model_content_characters"] == 72
+    assert "stock_api_calls" not in tool_call
+    assert "raw-tool-error" not in json.dumps(projected)
+
+
 def test_projection_preserves_thinking_and_reports_only() -> None:
     trace = _trace_with_steps(
         [

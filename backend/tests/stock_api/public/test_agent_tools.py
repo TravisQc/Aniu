@@ -16,9 +16,12 @@ from backend.infra.integrations.tool_policy import SideEffectLevel
 from backend.llm.providers.extract import _claude_tools_spec, _openai_tool_spec
 from backend.stock_api.public import (
     IntradayRequest,
+    InvalidStockRequest,
+    MarketReportsRequest,
     PublicStockRequest,
     QuoteSnapshotRequest,
     StockMarketDataService,
+    StockRankingRequest,
 )
 
 
@@ -154,6 +157,56 @@ async def test_intraday_remains_an_independent_agent_action() -> None:
     }
     assert isinstance(service.requests[0], IntradayRequest)
     assert [request.operation for request in service.requests] == ["chart.intraday"]
+
+
+@pytest.mark.parametrize(("arguments", "expected_days"), [({}, 1), ({"days": 5.0}, 5)])
+@pytest.mark.asyncio
+async def test_intraday_accepts_integer_valued_tool_arguments(
+    arguments: dict[str, float], expected_days: int
+) -> None:
+    registry, service = _registry()
+
+    await registry.call_with_abort(
+        "stock_intraday", symbol="002164", limit=18.0, abort_signal=None, **arguments
+    )
+
+    request = service.requests[0]
+    assert isinstance(request, IntradayRequest)
+    assert request.symbol == "002164.SZ"
+    assert request.limit == 18 and type(request.limit) is int
+    assert request.days == expected_days and type(request.days) is int
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"limit": 18.5}, {"limit": 301.0}, {"limit": True}, {"days": True}, {"days": 2.0}],
+)
+@pytest.mark.asyncio
+async def test_intraday_rejects_values_outside_its_integer_contract(
+    arguments: dict[str, object],
+) -> None:
+    registry, service = _registry()
+
+    with pytest.raises(InvalidStockRequest):
+        await registry.call("stock_intraday", symbol="002164", **arguments)
+
+    assert service.requests == []
+
+
+@pytest.mark.asyncio
+async def test_action_tools_share_integer_argument_normalization() -> None:
+    registry, service = _registry()
+
+    await registry.call("stock_ranking", action="stocks", page=2.0, limit=18.0)
+    await registry.call(
+        "stock_research", action="market_reports", days=2.0, top=3.0, index=4.0
+    )
+
+    ranking, reports = service.requests
+    assert isinstance(ranking, StockRankingRequest)
+    assert (ranking.page, ranking.limit) == (2, 18)
+    assert isinstance(reports, MarketReportsRequest)
+    assert (reports.days, reports.top, reports.index) == (2, 3, 4)
 
 
 @pytest.mark.asyncio

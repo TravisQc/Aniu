@@ -87,16 +87,18 @@ def test_query_kline_schema_exposes_one_closed_intent_based_tool() -> None:
     assert tool.execution_mode == "parallel"
 
 
+@pytest.mark.parametrize("limit", [30, 30.0])
 @pytest.mark.asyncio
-async def test_query_kline_routes_a_share_to_public_data() -> None:
+async def test_query_kline_routes_a_share_to_public_data(limit: int | float) -> None:
     tool, public = _tool()
 
-    result = await tool.run("000001", period="day", adjust="qfq", limit=30)
+    result = await tool.run("000001", period="day", adjust="qfq", limit=limit)
 
     assert len(public.requests) == 1
     request = public.requests[0]
     assert isinstance(request, KlineRequest)
     assert request.symbol == "000001.SZ"
+    assert type(request.limit) is int
     assert request.limit == 30
     assert result["meta"] == {
         "source": "tencent",
@@ -104,6 +106,19 @@ async def test_query_kline_routes_a_share_to_public_data() -> None:
         "resolved_instrument": "000001.SZ",
         "data_source": "public",
     }
+
+
+@pytest.mark.parametrize(
+    "limit", [10.5, "10", True, 0.0, 301.0, float("nan"), float("inf")]
+)
+@pytest.mark.asyncio
+async def test_query_kline_rejects_invalid_limits(limit: object) -> None:
+    tool, public = _tool()
+
+    with pytest.raises(InvalidStockRequest, match="limit 必须是"):
+        await tool.run("002164", period="1m", adjust="none", limit=limit)
+
+    assert not public.requests
 
 
 @pytest.mark.asyncio

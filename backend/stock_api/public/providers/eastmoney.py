@@ -202,9 +202,9 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
             cancellation_token=cancellation_token,
         )
 
-    async def index_kline_1m(
+    async def kline_1m(
         self,
-        request: IndexKlineRequest,
+        request: KlineRequest | IndexKlineRequest,
         *,
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
@@ -219,7 +219,11 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         }
         return await self._market_json(
             operation=request.operation,
-            endpoint="em_index_intraday",
+            endpoint=(
+                "em_index_intraday"
+                if isinstance(request, IndexKlineRequest)
+                else "em_intraday_trends"
+            ),
             origin="https://push2his.eastmoney.com",
             path="/api/qt/stock/trends2/get",
             parameters=params,

@@ -67,6 +67,7 @@ STRUCTURED_FIELDS = (
     "step_id",
     "tool_call_id",
     "provider",
+    "provider_request_id",
     "model",
     "protocol",
     "llm_mode",
@@ -82,8 +83,10 @@ STRUCTURED_FIELDS = (
     "message_count",
     "tool_definition_count",
     "tool_call_count",
+    "tool_result_count",
     "max_output_tokens",
     "status",
+    "status_code",
     "trigger_source",
     "current_state",
 )

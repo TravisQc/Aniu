@@ -219,10 +219,10 @@ describe("StockApiSettingsPage", () => {
             resolved_instrument: "000001.SH",
             data_source: "public",
           },
-          status: "success",
+          status: "failed",
           duration_ms: 24,
-          response_characters: 12_345,
-          error_message: null,
+          response_characters: null,
+          error_message: "limit 必须是 1 到 300 之间的整数。",
           created_at: "2026-08-03T08:00:00Z",
         },
         {
@@ -239,7 +239,7 @@ describe("StockApiSettingsPage", () => {
         },
       ],
       total: 2,
-      summary: { total_calls: 2, success_calls: 2, failed_calls: 0, average_duration_ms: 36 },
+      summary: { total_calls: 2, success_calls: 1, failed_calls: 1, average_duration_ms: 36 },
     });
 
     renderPage();
@@ -257,7 +257,7 @@ describe("StockApiSettingsPage", () => {
     expect(screen.queryByText("东方财富")).not.toBeInTheDocument();
     expect(screen.queryByText("返回")).not.toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "返回字符" })).toBeInTheDocument();
-    expect(screen.getByText("12,345")).toBeInTheDocument();
+    expect(screen.getByText("limit 必须是 1 到 300 之间的整数。")).toBeInTheDocument();
     expect(screen.getByText("13,259")).toBeInTheDocument();
     expect(api.listStockApiLogs).toHaveBeenLastCalledWith({ limit: 50, offset: 0 });
 

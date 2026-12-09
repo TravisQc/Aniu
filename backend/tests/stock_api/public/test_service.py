@@ -5,15 +5,20 @@ import json
 from dataclasses import dataclass, field
 from typing import cast
 
+import httpx
 import pytest
 
 from backend.stock_api.public.contracts import (
     ConnectMoneyFlowRequest,
     IndexKlineRequest,
+    IntradayRequest,
     KlineRequest,
     QuoteSnapshotRequest,
+    SectorRankingRequest,
+    StockMoneyFlowIntradayRequest,
     StockReportsRequest,
 )
+from backend.stock_api.public.errors import UpstreamUnavailable
 from backend.stock_api.public.router import PublicStockRouter
 from backend.stock_api.public.service import (
     StockMarketDataService,
@@ -57,6 +62,278 @@ def test_ttl_uses_request_period_and_domain() -> None:
     assert _ttl_seconds(KlineRequest("600519.SH", period="day")) == 60
     assert _ttl_seconds(KlineRequest("600519.SH", period="week")) == 60
     assert _ttl_seconds(QuoteSnapshotRequest(("600519.SH",))) == 3
+
+
+@pytest.mark.asyncio
+async def test_five_day_intraday_uses_tencent_and_keeps_session_order() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "qt.gtimg.cn":
+            return httpx.Response(200, text="")
+        assert request.url.host == "web.ifzq.gtimg.cn"
+        assert request.url.path == "/appstock/app/day/query"
+        assert request.url.params["code"] == "sz002164"
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "sz002164": {
+                        "data": [
+                            {"date": "20261209", "data": ["0930 12 1 1200"]},
+                            {
+                                "date": "20261208",
+                                "data": ["0930 10 2 2000", "0931 11 3 3100"],
+                            },
+                        ]
+                    }
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = StockMarketDataService.create(http_client=client)
+        result = await service.execute(IntradayRequest("002164", days=5))
+
+    assert result["meta"]["source"] == "tencent"
+    assert "近五日分时仅返回 2 个交易日。" in result["meta"]["warnings"]
+    points = result["data"]["points"]
+    assert [point["time"] for point in points] == [
+        "2026-12-08 09:30",
+        "2026-12-08 09:31",
+        "2026-12-09 09:30",
+    ]
+    assert [point["cumulative_volume_shares"] for point in points] == [200, 300, 100]
+    assert [point["cumulative_amount"] for point in points] == [2000, 3100, 1200]
+
+
+@pytest.mark.parametrize("sina_available", [True, False])
+@pytest.mark.asyncio
+async def test_recent_unadjusted_stock_minute_uses_sina_and_eastmoney(
+    sina_available: bool,
+) -> None:
+    hosts: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "quotes.sina.cn":
+            assert (
+                request.url.path
+                == "/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+            )
+            assert request.url.params["scale"] == "1"
+            assert request.url.params["symbol"] == "sz002164"
+            if not sina_available:
+                return httpx.Response(503)
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "day": "2026-12-09 09:31",
+                        "open": "10",
+                        "high": "11",
+                        "low": "9",
+                        "close": "10.5",
+                        "volume": "1200",
+                        "amount": "12400",
+                    }
+                ],
+            )
+        assert request.url.host == "push2his.eastmoney.com"
+        assert request.url.path == "/api/qt/stock/trends2/get"
+        assert request.url.params["secid"] == "0.002164"
+        assert request.url.params["ndays"] == "5"
+        return httpx.Response(
+            200,
+            json={
+                "rc": 0,
+                "data": {"trends": ["2026-12-09 09:31,10,10.5,11,9,12,12400,10"]},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = StockMarketDataService.create(http_client=client)
+        result = await service.execute(
+            KlineRequest("002164.SZ", period="1m", adjust="none")
+        )
+
+    bars = cast(dict[str, object], result["data"])["bars"]
+    assert bars == [
+        {
+            "time": "2026-12-09 09:31",
+            "open": 10,
+            "high": 11,
+            "low": 9,
+            "close": 10.5,
+            "volume_shares": 1200,
+            "amount": 12400,
+        }
+    ]
+    meta = cast(dict[str, object], result["meta"])
+    if sina_available:
+        assert meta["source"] == "sina"
+        assert meta["fallback_used"] is False
+        assert hosts == ["quotes.sina.cn"]
+    else:
+        assert meta["source"] == "eastmoney"
+        assert meta["fallback_used"] is True
+        assert hosts == ["quotes.sina.cn", "quotes.sina.cn", "push2his.eastmoney.com"]
+
+
+@pytest.mark.parametrize(("period", "scale"), [("5m", "5"), ("15m", "15")])
+@pytest.mark.asyncio
+async def test_minute_qfq_falls_back_to_sina_factors_by_trading_day(
+    period, scale
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host.endswith(".eastmoney.com"):
+            raise httpx.RemoteProtocolError("Disconnected", request=request)
+        if request.url.host == "money.finance.sina.com.cn":
+            assert request.url.params["scale"] == scale
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "day": "2026-12-08 15:00:00",
+                        "open": "10",
+                        "high": "12",
+                        "low": "8",
+                        "close": "11",
+                        "volume": "300",
+                    },
+                    {
+                        "day": "2026-12-09 09:45:00",
+                        "open": "6",
+                        "high": "7",
+                        "low": "5",
+                        "close": "6.5",
+                        "volume": "400",
+                    },
+                ],
+            )
+        assert request.url.host == "finance.sina.com.cn"
+        assert request.url.path == "/realstock/company/sz002164/qfq.js"
+        return httpx.Response(
+            200,
+            text=(
+                'var sz002164qfq={"data":[{"d":"2026-12-09","f":"1.0"},'
+                '{"d":"1900-01-01","f":"2.0"}]};\nvar anotherValue=1;'
+            ),
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = StockMarketDataService.create(http_client=client)
+        result = await service.execute(KlineRequest("002164", period=period, limit=2))
+
+    assert result["meta"]["source"] == "sina"
+    assert result["meta"]["fallback_used"] is True
+    assert result["data"]["adjust"] == "qfq"
+    first, last = result["data"]["bars"]
+    assert [first[k] for k in ("open", "high", "low", "close")] == [5, 6, 4, 5.5]
+    assert first["volume_shares"] == 300
+    assert last["close"] == 6.5 and last["volume_shares"] == 400
+
+
+@pytest.mark.parametrize("duplicate_last_board", [False, True])
+@pytest.mark.asyncio
+async def test_concept_change_ranking_paginates_the_full_tencent_universe(
+    duplicate_last_board: bool,
+) -> None:
+    offsets: list[int] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host.endswith(".eastmoney.com"):
+            return httpx.Response(503)
+        assert request.url.host == "proxy.finance.qq.com"
+        assert request.url.params["board_type"] == "gn"
+        assert request.url.params["sort_type"] == "price"
+        assert request.url.params["count"] == "100"
+        offset = int(request.url.params["offset"])
+        offsets.append(offset)
+        rows = [
+            {
+                "code": f"board-{index}",
+                "name": f"Board {index}",
+                "zxj": 10_000 - index,
+                "zdf": index,
+            }
+            for index in range(offset, min(offset + 100, 101))
+        ]
+        if duplicate_last_board and offset == 100:
+            rows[0]["code"] = "board-0"
+        return httpx.Response(
+            200, json={"code": 0, "data": {"total": 101, "rank_list": rows}}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = StockMarketDataService.create(http_client=client)
+        query = SectorRankingRequest(sector_type="concept", page=2, limit=2)
+        if duplicate_last_board:
+            with pytest.raises(UpstreamUnavailable, match="分页标识缺失或重复"):
+                await service.execute(query)
+        else:
+            result = await service.execute(query)
+            assert result["meta"]["source"] == "tencent"
+            assert result["meta"]["fallback_used"] is True
+            assert [row["id"] for row in result["data"]["items"]] == [
+                "board-98",
+                "board-97",
+            ]
+    assert offsets == [0, 100]
+
+
+@pytest.mark.asyncio
+async def test_stock_intraday_money_flow_falls_back_to_tencent_minutes() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host.endswith(".eastmoney.com"):
+            return httpx.Response(200, json={"rc": 0, "data": {"klines": []}})
+        assert request.url.host == "proxy.finance.qq.com"
+        assert request.url.path == "/cgi/cgi-bin/fundflow/hsfundtab"
+        assert request.url.params["code"] == "sh600519"
+        assert request.url.params["type"] == "todayFundTrend"
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "todayFundTrend": {
+                        "stockCode": "sh600519",
+                        "minList": [
+                            {
+                                "time": "202612090931",
+                                "Price": "1502.00",
+                                "MainNetInflow": "-20",
+                                "SuperNetInflow": "-11",
+                                "BigNetInflow": "-9",
+                                "NormalNetInflow": "18",
+                                "SmallNetInflow": "2",
+                            },
+                            {"time": "202612090930", "MainNetInflow": "0"},
+                        ],
+                    }
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        service = StockMarketDataService.create(http_client=client)
+        result = await service.execute(StockMoneyFlowIntradayRequest("600519", limit=2))
+
+    assert result["meta"]["source"] == "tencent"
+    assert result["meta"]["fallback_used"] is True
+    first, last = result["data"]["items"]
+    assert first["time"] == "2026-12-09 09:30" and first["main_net_inflow"] == 0
+    assert last["time"] == "2026-12-09 09:31" and last["close"] == 1502
+    assert [
+        last[k]
+        for k in (
+            "main_net_inflow",
+            "super_large_net_inflow",
+            "large_net_inflow",
+            "medium_net_inflow",
+            "small_net_inflow",
+        )
+    ] == [-20, -11, -9, 18, 2]
+    assert last["main_net_ratio"] is None
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from datetime import date, datetime, time
 from typing import Literal, cast
 
 from backend.stock_api.public.contracts import (
@@ -197,11 +199,13 @@ def normalize_index_quotes(
 def normalize_kline(
     provider: Provider, raw: object, request: KlineRequest | IndexKlineRequest
 ) -> NormalizedData:
-    eastmoney_trends = _is_eastmoney_trends(provider, raw)
+    volume_in_shares = isinstance(request, IndexKlineRequest) and _is_eastmoney_trends(
+        provider, raw
+    )
     rows = _kline_rows(provider, raw, request)
     bars_by_time: dict[str, dict[str, object]] = {}
     for row in rows:
-        parsed = _kline_bar(provider, row, volume_in_shares=eastmoney_trends)
+        parsed = _kline_bar(provider, row, volume_in_shares=volume_in_shares)
         if parsed is not None:
             bars_by_time[str(parsed["time"])] = parsed
     bars = list(bars_by_time.values())[-request.limit :]
@@ -224,6 +228,77 @@ def normalize_kline(
     )
 
 
+def normalize_sina_minute_kline_qfq(
+    raw: object, request: KlineRequest
+) -> NormalizedData:
+    root = as_record(raw) or {}
+    normalized = normalize_kline("sina", root.get("bars"), request)
+    factors = as_record(root.get("factors")) or {}
+    records = factors.get("data")
+    factors_by_date: dict[date, float | int] = {}
+    if not isinstance(records, list) or not records:
+        raise UpstreamUnavailable("新浪未返回前复权因子。")
+    for item in records:
+        row = as_record(item) or {}
+        factor = number(row.get("f"))
+        if factor is None or factor <= 0:
+            raise UpstreamUnavailable("新浪返回了无效的前复权因子。")
+        try:
+            effective_date = date.fromisoformat(text(row.get("d")))
+        except ValueError as exc:
+            raise UpstreamUnavailable("新浪前复权因子的生效日期无效。") from exc
+        factors_by_date[effective_date] = factor
+
+    effective_dates = sorted(factors_by_date)
+    bars = cast(list[dict[str, object]], normalized.data["bars"])
+    for bar in bars:
+        try:
+            trading_date = date.fromisoformat(str(bar["time"])[:10])
+        except ValueError as exc:
+            raise UpstreamUnavailable("新浪分钟 K 线的交易日期无效。") from exc
+        position = bisect_right(effective_dates, trading_date) - 1
+        if position < 0:
+            raise UpstreamUnavailable("新浪前复权因子未覆盖所请求的 K 线。")
+        divisor = factors_by_date[effective_dates[position]]
+        for field in ("open", "high", "low", "close"):
+            bar[field] = cast(float | int, bar[field]) / divisor
+
+    return NormalizedData(
+        normalized.data,
+        degraded=True,
+        warnings=("使用新浪前复权因子，复权口径可能与东方财富不同。",),
+    )
+
+
+def _tencent_five_day_rows(value: object) -> list[object]:
+    sessions: dict[str, list[object]] = {}
+    if not isinstance(value, list):
+        return []
+    for item in value:
+        session = as_record(item) or {}
+        raw_rows = session.get("data")
+        if not isinstance(raw_rows, list):
+            continue
+        try:
+            trading_date = date.fromisoformat(text(session.get("date"))).isoformat()
+        except ValueError:
+            continue
+        sessions[trading_date] = raw_rows
+
+    rows: list[object] = []
+    for trading_date in sorted(sessions):
+        for row in sessions[trading_date]:
+            fields = _split_line(row, r"\s+")
+            if len(fields) < 2:
+                continue
+            try:
+                clock = time.fromisoformat(fields[0]).isoformat(timespec="minutes")
+            except ValueError:
+                continue
+            rows.append([f"{trading_date} {clock}", *fields[1:]])
+    return rows
+
+
 def normalize_intraday(
     provider: Literal["eastmoney", "tencent"], raw: object, request: IntradayRequest
 ) -> NormalizedData:
@@ -239,17 +314,25 @@ def normalize_intraday(
         data = as_record(root.get("data")) or {}
         security = next((item for item in data.values() if isinstance(item, dict)), {})
         nested = as_record(security) or {}
-        nested_data = as_record(nested.get("data")) or {}
-        trend_rows = nested_data.get("data")
-        rows = trend_rows if isinstance(trend_rows, list) else []
+        payload = nested.get("data")
+        if request.days == 5:
+            rows = _tencent_five_day_rows(payload)
+        else:
+            nested_data = as_record(payload) or {}
+            trend_rows = nested_data.get("data")
+            rows = trend_rows if isinstance(trend_rows, list) else []
     points: list[dict[str, object]] = []
+    trading_date = ""
+    cumulative_volume: float | int | None = 0
+    cumulative_amount: float | int | None = 0
     for row in rows:
         fields = _split_line(row, r"\s+" if provider == "tencent" else ",")
         if len(fields) < 2:
             continue
         index = 2 if provider == "eastmoney" else 1
         price = number(fields[index]) if len(fields) > index else None
-        if not text(fields[0]) or price is None:
+        timestamp = text(fields[0])
+        if not timestamp or price is None:
             continue
         volume_index = 5 if provider == "eastmoney" else 2
         amount_index = 6 if provider == "eastmoney" else 3
@@ -258,6 +341,23 @@ def normalize_intraday(
             number(fields[volume_index]) if len(fields) > volume_index else None,
         )
         amount = number(fields[amount_index]) if len(fields) > amount_index else None
+        if provider == "eastmoney":
+            point_date = timestamp.partition(" ")[0]
+            if point_date != trading_date:
+                trading_date = point_date
+                cumulative_volume = cumulative_amount = 0
+            # Accumulate Eastmoney's per-minute totals within each session.
+            cumulative_volume = (
+                cumulative_volume + volume
+                if cumulative_volume is not None and volume is not None
+                else None
+            )
+            cumulative_amount = (
+                cumulative_amount + amount
+                if cumulative_amount is not None and amount is not None
+                else None
+            )
+            volume, amount = cumulative_volume, cumulative_amount
         average = (
             amount / volume
             if (
@@ -272,7 +372,7 @@ def normalize_intraday(
         )
         points.append(
             {
-                "time": text(fields[0]),
+                "time": timestamp,
                 "price": price,
                 "average_price": average,
                 "cumulative_volume_shares": volume,
@@ -282,6 +382,10 @@ def normalize_intraday(
     require_items(points, "分时走势")
     values, was_sampled = sampled(points, request.limit)
     warnings: list[str] = []
+    if request.days == 5:
+        day_count = len({str(point["time"])[:10] for point in points})
+        if day_count < request.days:
+            warnings.append(f"近五日分时仅返回 {day_count} 个交易日。")
     if previous_close is None:
         warnings.append("分时走势缺少昨收价。")
     if provider == "tencent" and any(item["average_price"] is None for item in points):
@@ -397,6 +501,56 @@ def normalize_stock_money_flow(
         warnings=(
             ("新浪资金流分类口径可能与东方财富不同。",) if provider == "sina" else ()
         ),
+    )
+
+
+def normalize_tencent_stock_money_flow_intraday(
+    raw: object, request: StockMoneyFlowIntradayRequest
+) -> NormalizedData:
+    root = as_record(raw) or {}
+    data = as_record(root.get("data")) or {}
+    trend = as_record(data.get("todayFundTrend")) or {}
+    rows = trend.get("minList")
+    if not isinstance(rows, list) or not rows:
+        raise NoStockData("腾讯未返回个股分时资金流。")
+    if canonical_symbol(trend.get("stockCode")) != request.symbol:
+        raise UpstreamUnavailable("腾讯分时资金流响应标的与请求不符。")
+
+    items_by_time: dict[str, dict[str, object]] = {}
+    for value in rows:
+        row = as_record(value) or {}
+        main = number(row.get("MainNetInflow"))
+        stamp = text(row.get("time"))
+        if main is None or len(stamp) != 12:
+            continue
+        try:
+            timestamp = datetime.strptime(stamp, "%Y%m%d%H%M").isoformat(
+                sep=" ", timespec="minutes"
+            )
+        except ValueError:
+            continue
+        items_by_time[timestamp] = {
+            "time": timestamp,
+            "main_net_inflow": main,
+            "small_net_inflow": number(row.get("SmallNetInflow")),
+            "medium_net_inflow": number(row.get("NormalNetInflow")),
+            "large_net_inflow": number(row.get("BigNetInflow")),
+            "super_large_net_inflow": number(row.get("SuperNetInflow")),
+            "main_net_ratio": None,
+            "small_net_ratio": None,
+            "medium_net_ratio": None,
+            "large_net_ratio": None,
+            "super_large_net_ratio": None,
+            "close": number(row.get("Price")),
+            "change_percent": None,
+        }
+    items = [items_by_time[stamp] for stamp in sorted(items_by_time)]
+    require_items(items, "个股分时资金流")
+    values, was_sampled = sampled(items, request.limit)
+    return NormalizedData(
+        {"symbol": request.symbol, "items": values, "sampled": was_sampled},
+        degraded=True,
+        warnings=("腾讯资金流分类口径可能与东方财富不同。",),
     )
 
 
@@ -845,6 +999,8 @@ __all__ = [
     "normalize_quotes",
     "normalize_ranking",
     "normalize_sector_money_flow",
+    "normalize_sina_minute_kline_qfq",
     "normalize_sina_sector_money_flow",
     "normalize_stock_money_flow",
+    "normalize_tencent_stock_money_flow_intraday",
 ]

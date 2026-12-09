@@ -500,6 +500,12 @@ async def generate_text_output(
                         "retry_count": attempt,
                         "duration_ms": duration_ms,
                         "error_code": error_code,
+                        "status_code": exc.status_code,
+                        "provider_request_id": (
+                            exc.request_id
+                            if isinstance(exc, LLMIntegrationError)
+                            else None
+                        ),
                         "status": "failed",
                     },
                 )
@@ -649,6 +655,7 @@ async def generate_tool_loop_response(
         {
             "message_count": len(messages),
             "tool_definition_count": len(tools),
+            "tool_result_count": sum(message["role"] == "tool" for message in messages),
             "estimated_input_tokens": estimated_input_tokens,
             "requested_max_output_tokens": runtime.max_output_tokens,
         }
@@ -712,6 +719,12 @@ async def generate_tool_loop_response(
                         "retry_count": attempt,
                         "duration_ms": duration_ms,
                         "error_code": error_code,
+                        "status_code": exc.status_code,
+                        "provider_request_id": (
+                            exc.request_id
+                            if isinstance(exc, LLMIntegrationError)
+                            else None
+                        ),
                         "status": "failed",
                     },
                 )

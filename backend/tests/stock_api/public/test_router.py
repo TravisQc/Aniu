@@ -474,7 +474,12 @@ def test_supported_market_routes_prefer_tencent_and_sina() -> None:
     ]
 
 
-def test_one_minute_kline_has_only_eastmoney_candidate() -> None:
+@pytest.mark.parametrize("period", ["1m", "5m"])
+@pytest.mark.parametrize(
+    "options",
+    [{"adjust": "hfq"}, {"adjust": "qfq", "end_date": "2026-12-08"}],
+)
+def test_hfq_or_dated_minute_kline_uses_eastmoney_history(period, options) -> None:
     async def kline(*_: object, **__: object) -> object:
         return {}
 
@@ -487,16 +492,19 @@ def test_one_minute_kline_has_only_eastmoney_candidate() -> None:
         )
     )
 
-    candidates = router.candidates_for(KlineRequest("600519.SH", period="1m"))
+    candidates = router.candidates_for(
+        KlineRequest("600519.SH", period=period, **options)
+    )
 
     assert [candidate.provider for candidate in candidates] == ["eastmoney"]
+    assert [candidate.endpoint for candidate in candidates] == ["em_price_history"]
 
 
 def test_index_minute_routes_match_provider_capabilities() -> None:
     async def kline(*_: object, **__: object) -> object:
         return {}
 
-    adapter = SimpleNamespace(kline=kline, index_kline_1m=kline)
+    adapter = SimpleNamespace(kline=kline, kline_1m=kline)
     router = PublicStockRouter(
         PublicProviderAdapters(
             eastmoney=cast(EastMoneyAdapter, adapter),
@@ -515,7 +523,10 @@ def test_index_minute_routes_match_provider_capabilities() -> None:
         "sina",
         "eastmoney",
     ]
-    assert [candidate.endpoint for candidate in one_minute] == ["em_index_intraday"]
+    assert [candidate.endpoint for candidate in one_minute] == [
+        "sina_intraday_kline",
+        "em_index_intraday",
+    ]
     assert [candidate.provider for candidate in ranged_minute] == ["eastmoney"]
 
 

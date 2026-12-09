@@ -15,6 +15,7 @@ from backend.stock_api.public.contracts import (
     KlineRequest,
     QuoteSnapshotRequest,
     SectorRankingRequest,
+    StockMoneyFlowIntradayRequest,
     StockNewsRequest,
     StockRankingRequest,
     market_symbol_code,
@@ -26,6 +27,8 @@ from backend.stock_api.public.providers.base import (
     build_url,
     public_headers,
 )
+
+_CONCEPT_RANK_PAGE_SIZE = 100
 
 
 class TencentAdapter(FixedPublicAdapter):
@@ -100,6 +103,7 @@ class TencentAdapter(FixedPublicAdapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         symbol = _tencent_symbol(request.symbol)
+        five_days = request.days == 5
         previous_close: float | None = None
         try:
             quote_body = await self._text(
@@ -122,10 +126,12 @@ class TencentAdapter(FixedPublicAdapter):
             pass
         payload = await self._success_json(
             operation=request.operation,
-            endpoint="tx_intraday_trends",
+            endpoint="tx_intraday_five_day" if five_days else "tx_intraday_trends",
             url=build_url(
                 "https://web.ifzq.gtimg.cn",
-                "/appstock/app/minute/query",
+                "/appstock/app/day/query"
+                if five_days
+                else "/appstock/app/minute/query",
                 {"code": symbol},
             ),
             parameters={"symbol": symbol},
@@ -178,20 +184,92 @@ class TencentAdapter(FixedPublicAdapter):
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
-        if request.sort not in {"price", "change_percent"}:
+        if request.sector_type == "concept" and request.sort == "change_percent":
+            rows: list[object] = []
+            codes: set[str] = set()
+            total: int | None = None
+            # Tencent pages by price. Collect all boards before sorting by percentage.
+            while total is None or len(rows) < total:
+                raw = await self._sector_rank_page(
+                    request,
+                    offset=len(rows),
+                    count=_CONCEPT_RANK_PAGE_SIZE,
+                    timeout_seconds=timeout_seconds,
+                    cancellation_token=cancellation_token,
+                )
+                data = raw.get("data") if isinstance(raw, dict) else None
+                page_total = data.get("total") if isinstance(data, dict) else None
+                page_rows = data.get("rank_list") if isinstance(data, dict) else None
+                if (
+                    type(page_total) is not int
+                    or page_total < len(rows)
+                    or (total is not None and page_total != total)
+                    or not isinstance(page_rows, list)
+                    or len(page_rows)
+                    != min(_CONCEPT_RANK_PAGE_SIZE, page_total - len(rows))
+                ):
+                    raise UpstreamUnavailable("腾讯概念板块分页数据不完整。")
+                for row in page_rows:
+                    code = row.get("code") if isinstance(row, dict) else None
+                    if not isinstance(code, str) or not code or code in codes:
+                        raise UpstreamUnavailable("腾讯概念板块分页标识缺失或重复。")
+                    codes.add(code)
+                rows.extend(page_rows)
+                total = page_total
+            return {"data": {"rank_list": rows}}
+
+        if request.sort != "price":
             raise UpstreamUnavailable("腾讯不支持该板块排行指标。", retryable=False)
+        return await self._sector_rank_page(
+            request,
+            offset=(request.page - 1) * request.limit,
+            count=request.limit,
+            timeout_seconds=timeout_seconds,
+            cancellation_token=cancellation_token,
+        )
+
+    async def _sector_rank_page(
+        self,
+        request: SectorRankingRequest,
+        *,
+        offset: int,
+        count: int,
+        timeout_seconds: float,
+        cancellation_token: AbortSignal | None,
+    ) -> object:
         params = {
             "board_type": "hy" if request.sector_type == "industry" else "gn",
             "sort_type": "price",
             "direct": "down" if request.order == "desc" else "up",
-            "offset": (request.page - 1) * request.limit,
-            "count": request.limit,
+            "offset": offset,
+            "count": count,
         }
         return await self._success_json(
             operation=request.operation,
             endpoint="tx_sector_rank",
             url=build_url(
                 "https://proxy.finance.qq.com", "/cgi/cgi-bin/rank/pt/getRank", params
+            ),
+            parameters=params,
+            timeout_seconds=timeout_seconds,
+            cancellation_token=cancellation_token,
+        )
+
+    async def stock_money_flow_intraday(
+        self,
+        request: StockMoneyFlowIntradayRequest,
+        *,
+        timeout_seconds: float,
+        cancellation_token: AbortSignal | None,
+    ) -> object:
+        params = {"code": _tencent_symbol(request.symbol), "type": "todayFundTrend"}
+        return await self._success_json(
+            operation=request.operation,
+            endpoint="tx_money_flow_intraday",
+            url=build_url(
+                "https://proxy.finance.qq.com",
+                "/cgi/cgi-bin/fundflow/hsfundtab",
+                params,
             ),
             parameters=params,
             timeout_seconds=timeout_seconds,

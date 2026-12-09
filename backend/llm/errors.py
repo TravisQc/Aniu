@@ -122,6 +122,7 @@ class LLMIntegrationError(Exception):
         error_code: LLMErrorCode | str | None = None,
         retry_after: float | None = None,
         retryable_override: bool | None = None,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(*args)
         self.status_code = status_code
@@ -132,6 +133,7 @@ class LLMIntegrationError(Exception):
         )
         self.retry_after = retry_after
         self.retryable_override = retryable_override
+        self.request_id = request_id
 
 
 class LLMConfigurationError(LLMIntegrationError):
@@ -267,12 +269,14 @@ def provider_error(exc: BaseException) -> LLMIntegrationError:
         code = LLMErrorCode.TIMEOUT
     elif "connection" in class_name:
         code = LLMErrorCode.NETWORK
+    headers = _headers_from_exception(exc)
     return LLMIntegrationError(
         message,
         status_code=status_code,
         error_code=code,
         retry_after=_retry_after_seconds(exc),
         retryable_override=_retry_override(exc),
+        request_id=_header(headers, "x-request-id") or _header(headers, "request-id"),
     )
 
 

@@ -338,6 +338,14 @@ function StockApiLogsPanel() {
                       >
                         {item.status === "success" ? "成功" : "失败"}
                       </Badge>
+                      {item.status !== "success" && item.error_message ? (
+                        <p
+                          className="text-muted-foreground mx-auto max-w-48 truncate text-xs"
+                          title={item.error_message}
+                        >
+                          {item.error_message}
+                        </p>
+                      ) : null}
                     </TableCell>
                     <TableCell className="py-1 text-center tabular-nums">
                       {item.response_characters === null

@@ -81,6 +81,7 @@ def test_provider_error_classifies_status_retry_after_and_context_overflow() -> 
         _FakeProviderError(
             "bad request",
             status_code=400,
+            headers={"x-request-id": "req-provider-400"},
             body={"error": {"code": "context_length_exceeded"}},
         )
     )
@@ -88,6 +89,7 @@ def test_provider_error_classifies_status_retry_after_and_context_overflow() -> 
     assert rate_limit.error_code is LLMErrorCode.RATE_LIMIT
     assert rate_limit.retry_after == 0.25
     assert overflow.error_code is LLMErrorCode.CONTEXT_OVERFLOW
+    assert overflow.request_id == "req-provider-400"
 
 
 @pytest.mark.parametrize(

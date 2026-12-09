@@ -296,8 +296,11 @@ async def test_query_portfolio_returns_requested_balance() -> None:
     }
 
 
+@pytest.mark.parametrize("limit", [2, 2.0])
 @pytest.mark.asyncio
-async def test_query_portfolio_limits_recent_orders_or_returns_full_history() -> None:
+async def test_query_portfolio_limits_recent_orders_or_returns_full_history(
+    limit: int | float,
+) -> None:
     portfolio = RecordingPortfolioClient(
         orders=[_portfolio_order(index) for index in range(55)]
     )
@@ -317,7 +320,7 @@ async def test_query_portfolio_limits_recent_orders_or_returns_full_history() ->
         }
     }
 
-    limited_result = await tool.run("查询成交", limit=2)
+    limited_result = await tool.run("查询成交", limit=limit)
     limited_orders = limited_result["result"]
     assert isinstance(limited_orders, list)
     assert [item["order_id"] for item in limited_orders] == ["order-53", "order-54"]
@@ -329,7 +332,7 @@ async def test_query_portfolio_limits_recent_orders_or_returns_full_history() ->
         }
     }
 
-    full_result = await tool.run("查询订单", limit=2, full=True)
+    full_result = await tool.run("查询订单", limit=limit, full=True)
     full_orders = full_result["result"]
     assert isinstance(full_orders, list)
     assert [item["order_id"] for item in full_orders] == [
@@ -344,6 +347,8 @@ async def test_query_portfolio_rejects_invalid_order_result_options() -> None:
 
     with pytest.raises(ValueError, match="limit 必须是大于 0 的整数"):
         await tool.run("查询委托", limit=0)
+    with pytest.raises(ValueError, match="limit 必须是大于 0 的整数"):
+        await tool.run("查询委托", limit=2.5)
     with pytest.raises(ValueError, match="full 必须是布尔值"):
         await tool.run("查询委托", full="true")  # type: ignore[arg-type]
 

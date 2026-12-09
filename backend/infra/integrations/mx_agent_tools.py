@@ -6,6 +6,7 @@ import asyncio
 import logging
 from dataclasses import asdict, dataclass, field
 
+from backend.agent.tools.arguments import integer_argument
 from backend.agent.tools.registry import ToolRegistry
 from backend.infra.integrations.pushplus import PushplusTradeNotifier
 from backend.infra.integrations.tool_policy import SideEffectLevel
@@ -57,11 +58,12 @@ _TRADE_FAILURE_STATUSES = frozenset(
 
 
 def _validated_order_result_options(limit: object, full: object) -> tuple[int, bool]:
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+    size = integer_argument(limit)
+    if size is None or size < 1:
         raise ValueError("limit 必须是大于 0 的整数")
     if not isinstance(full, bool):
         raise ValueError("full 必须是布尔值")
-    return limit, full
+    return size, full
 
 
 @dataclass(slots=True)
@@ -239,7 +241,7 @@ class QueryPortfolioTool:
     async def run(
         self,
         instruction: str,
-        limit: int = _DEFAULT_PORTFOLIO_ORDER_RESULT_LIMIT,
+        limit: int | float = _DEFAULT_PORTFOLIO_ORDER_RESULT_LIMIT,
         full: bool = False,
     ) -> object:
         order_limit, include_all_orders = _validated_order_result_options(limit, full)

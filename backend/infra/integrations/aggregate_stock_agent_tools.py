@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import cast
 
+from backend.agent.tools.arguments import integer_argument
 from backend.agent.tools.registry import ToolRegistry
 from backend.infra.integrations.tool_policy import SideEffectLevel
 from backend.llm import AbortSignal, ProviderJsonObject, ToolDefinition
@@ -15,7 +16,7 @@ from backend.stock_api.aggregate import (
     PortfolioStockSnapshotAggregator,
     StockAnalysisAggregator,
 )
-from backend.stock_api.public import StockMarketDataService
+from backend.stock_api.public import InvalidStockRequest, StockMarketDataService
 
 READ_STAGES = ("Run",)
 _SYMBOL_PATTERN = (
@@ -89,13 +90,16 @@ class PortfolioStockSnapshotTool:
             ),
         }
 
-    async def run(self, page: int = 1) -> object:
-        return await self.aggregator.snapshot(page)
+    async def run(self, page: int | float = 1) -> object:
+        return await self.run_with_abort(page, abort_signal=None)
 
     async def run_with_abort(
-        self, page: int = 1, *, abort_signal: AbortSignal | None
+        self, page: int | float = 1, *, abort_signal: AbortSignal | None
     ) -> object:
-        return await self.aggregator.snapshot(page, abort_signal=abort_signal)
+        page_number = integer_argument(page)
+        if page_number is None:
+            raise InvalidStockRequest("page 必须是大于 0 的整数")
+        return await self.aggregator.snapshot(page_number, abort_signal=abort_signal)
 
 
 @dataclass(slots=True)

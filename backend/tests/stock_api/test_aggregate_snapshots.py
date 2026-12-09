@@ -12,6 +12,9 @@ import pytest
 from backend.business.account import PositionSnapshot
 from backend.business.runs.abort import RunAbortSignal
 from backend.business.shared import RunAbortError
+from backend.infra.integrations.aggregate_stock_agent_tools import (
+    PortfolioStockSnapshotTool,
+)
 from backend.stock_api.aggregate.market_snapshot import MarketSnapshotAggregator
 from backend.stock_api.aggregate.snapshots import (
     STOCK_ANALYSIS_MAX_RESULT_CHARACTERS,
@@ -293,12 +296,14 @@ async def test_portfolio_snapshot_pages_by_value_and_uses_mx_for_etfs() -> None:
         ]
     )
 
-    result = await PortfolioStockSnapshotAggregator(
+    aggregator = PortfolioStockSnapshotAggregator(
         public_data=cast(StockMarketDataService, public),
         research=cast(object, research),
         portfolio=cast(object, portfolio),
-    ).snapshot()
+    )
+    result = await PortfolioStockSnapshotTool(aggregator).run(page=1.0)
 
+    assert type(result["page"]) is int and result["page"] == 1
     positions = cast(list[dict[str, object]], result["positions"])
     assert [item["instrument_type"] for item in positions] == ["a_share", "etf"]
     stock_holding = cast(dict[str, object], positions[0]["holding"])

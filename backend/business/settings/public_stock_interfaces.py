@@ -79,7 +79,7 @@ PUBLIC_STOCK_TOOL_CATALOG = (
         name="资金流向",
         summary="查询个股、板块及沪深港通资金流。",
         actions=("个股历史", "个股分时", "板块", "沪深港通"),
-        providers=("sina", "eastmoney"),
+        providers=("sina", "eastmoney", "tencent"),
     ),
     PublicStockToolCatalogItem(
         tool_name="stock_fundamentals",

@@ -188,8 +188,11 @@ function AgentToolRow({ call }: { call: ProcessToolCall }) {
         <span className={toolMetricClass} title={`提交 Agent 字符数：${modelContentCharacters}`}>
           提交 Agent {modelContentCharacters}
         </span>
-        <span className={toolMetricClass} title={`返回耗时：${returnDuration}`}>
-          返回 {returnDuration}
+        <span
+          className={toolMetricClass}
+          title={`总耗时 ${returnDuration}（从请求到结束，含等待）`}
+        >
+          总耗时 {returnDuration}
         </span>
         <span
           className={cn(

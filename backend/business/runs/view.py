@@ -56,13 +56,17 @@ def _slim_model_tool_content(content: object) -> object:
     }
 
 
-def _model_content_characters(step: TraceStep, data: dict[str, Any]) -> int | None:
+def _model_content_characters(
+    step: TraceStep, data: dict[str, Any], *, has_stock_api_calls: bool
+) -> int | None:
     """Return the pre-compaction Agent-context length, including legacy traces."""
 
+    if not has_stock_api_calls and step.status != "failed":
+        return None
     recorded = data.get("model_content_characters")
     if type(recorded) is int and recorded >= 0:
         return recorded
-    if "result" not in data:
+    if not has_stock_api_calls or "result" not in data:
         return None
 
     result = data["result"]
@@ -210,9 +214,11 @@ def _project_step(step: TraceStep) -> dict[str, object]:
         stock_api_calls = _project_stock_api_calls(data)
         if stock_api_calls:
             tool_call["stock_api_calls"] = stock_api_calls
-            model_content_characters = _model_content_characters(step, data)
-            if model_content_characters is not None:
-                tool_call["model_content_characters"] = model_content_characters
+        model_content_characters = _model_content_characters(
+            step, data, has_stock_api_calls=bool(stock_api_calls)
+        )
+        if model_content_characters is not None:
+            tool_call["model_content_characters"] = model_content_characters
     return {
         "step_id": step.step_id,
         "type": step.type,

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal, cast
 
+from backend.agent.tools.arguments import integer_argument
 from backend.infra.integrations.tool_policy import SideEffectLevel
 from backend.llm import AbortSignal, ProviderJsonObject, ToolDefinition
 from backend.stock_api.public import (
@@ -136,14 +137,15 @@ def _validated_options(
     normalized_start, normalized_end = normalized_dates
     if normalized_start and normalized_end and normalized_start > normalized_end:
         raise InvalidStockRequest("start_date 不能晚于 end_date。")
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 300:
+    size = integer_argument(limit)
+    if size is None or not 1 <= size <= 300:
         raise InvalidStockRequest("limit 必须是 1 到 300 之间的整数。")
     return (
         period,
         adjust,
         normalized_start,
         normalized_end,
-        limit,
+        size,
     )
 
 
@@ -232,7 +234,7 @@ class QueryKlineTool:
         adjust: str = "qfq",
         start_date: str | None = None,
         end_date: str | None = None,
-        limit: int = 120,
+        limit: int | float = 120,
     ) -> object:
         return await self.run_with_abort(
             instrument,
@@ -251,7 +253,7 @@ class QueryKlineTool:
         adjust: str = "qfq",
         start_date: str | None = None,
         end_date: str | None = None,
-        limit: int = 120,
+        limit: int | float = 120,
         *,
         abort_signal: AbortSignal | None,
     ) -> object:

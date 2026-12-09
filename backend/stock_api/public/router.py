@@ -75,8 +75,10 @@ from backend.stock_api.public.normalizers.market import (
     normalize_quotes,
     normalize_ranking,
     normalize_sector_money_flow,
+    normalize_sina_minute_kline_qfq,
     normalize_sina_sector_money_flow,
     normalize_stock_money_flow,
+    normalize_tencent_stock_money_flow_intraday,
 )
 from backend.stock_api.public.providers.eastmoney import EastMoneyAdapter
 from backend.stock_api.public.providers.sina import SinaAdapter
@@ -299,15 +301,13 @@ class PublicStockRouter:
                         fallback_on_empty=True,
                     )
                 )
-            if (
-                request.period != "1m"
-                and request.start_date is None
-                and request.end_date is None
-            ):
+            if request.start_date is None and request.end_date is None:
                 index_candidates.append(
                     _candidate(
                         "sina",
-                        "sina_index_history",
+                        "sina_intraday_kline"
+                        if request.period == "1m"
+                        else "sina_index_history",
                         sina.kline,
                         request,
                         lambda raw: normalize_kline("sina", raw, request),
@@ -322,7 +322,7 @@ class PublicStockRouter:
                     and request.start_date is None
                     and request.end_date is None
                     else "em_index_history",
-                    eastmoney.index_kline_1m
+                    eastmoney.kline_1m
                     if request.period == "1m"
                     and request.start_date is None
                     and request.end_date is None
@@ -363,8 +363,29 @@ class PublicStockRouter:
                 ),
             ]
         if isinstance(request, KlineRequest):
+            without_dates = request.start_date is None and request.end_date is None
+            unadjusted_without_dates = request.adjust == "none" and without_dates
+            if request.period == "1m" and unadjusted_without_dates:
+                return [
+                    _candidate(
+                        "sina",
+                        "sina_intraday_kline",
+                        sina.kline,
+                        request,
+                        lambda raw: normalize_kline("sina", raw, request),
+                        fallback_on_empty=True,
+                    ),
+                    _candidate(
+                        "eastmoney",
+                        "em_intraday_trends",
+                        eastmoney.kline_1m,
+                        request,
+                        lambda raw: normalize_kline("eastmoney", raw, request),
+                        fallback_on_empty=True,
+                    ),
+                ]
             candidates: list[RouteCandidate] = []
-            if request.period != "1m":
+            if not request.period.endswith("m"):
                 candidates.append(
                     _candidate(
                         "tencent",
@@ -375,21 +396,19 @@ class PublicStockRouter:
                         fallback_on_empty=True,
                     )
                 )
-                if (
-                    request.adjust == "none"
-                    and request.start_date is None
-                    and request.end_date is None
-                ):
-                    candidates.append(
-                        _candidate(
-                            "sina",
-                            "sina_price_history",
-                            sina.kline,
-                            request,
-                            lambda raw: normalize_kline("sina", raw, request),
-                            fallback_on_empty=True,
-                        )
+            if unadjusted_without_dates:
+                candidates.append(
+                    _candidate(
+                        "sina",
+                        "sina_intraday_kline"
+                        if request.period.endswith("m")
+                        else "sina_price_history",
+                        sina.kline,
+                        request,
+                        lambda raw: normalize_kline("sina", raw, request),
+                        fallback_on_empty=True,
                     )
+                )
             candidates.append(
                 _candidate(
                     "eastmoney",
@@ -400,21 +419,34 @@ class PublicStockRouter:
                     fallback_on_empty=True,
                 )
             )
-            return candidates
-        if isinstance(request, IntradayRequest):
-            candidates = []
-            if request.days == 1:
+            if (
+                without_dates
+                and request.adjust == "qfq"
+                and request.period.endswith("m")
+            ):
                 candidates.append(
                     _candidate(
-                        "tencent",
-                        "tx_intraday_trends",
-                        tencent.intraday,
+                        "sina",
+                        "sina_qfq_factors",
+                        sina.minute_kline_qfq,
                         request,
-                        lambda raw: normalize_intraday("tencent", raw, request),
+                        lambda raw: normalize_sina_minute_kline_qfq(raw, request),
                         fallback_on_empty=True,
                     )
                 )
-            candidates.append(
+            return candidates
+        if isinstance(request, IntradayRequest):
+            return [
+                _candidate(
+                    "tencent",
+                    "tx_intraday_five_day"
+                    if request.days == 5
+                    else "tx_intraday_trends",
+                    tencent.intraday,
+                    request,
+                    lambda raw: normalize_intraday("tencent", raw, request),
+                    fallback_on_empty=True,
+                ),
                 _candidate(
                     "eastmoney",
                     "em_intraday_trends",
@@ -422,9 +454,8 @@ class PublicStockRouter:
                     request,
                     lambda raw: normalize_intraday("eastmoney", raw, request),
                     fallback_on_empty=True,
-                )
-            )
-            return candidates
+                ),
+            ]
         if isinstance(request, StockRankingRequest):
             candidates = []
             if request.market == "all_a" and request.sort in {
@@ -515,6 +546,19 @@ class PublicStockRouter:
                     fallback_on_empty=True,
                 )
             )
+            if request.sector_type == "concept" and request.sort == "change_percent":
+                candidates.append(
+                    _candidate(
+                        "tencent",
+                        "tx_sector_rank",
+                        tencent.sector_ranking,
+                        request,
+                        lambda raw: normalize_ranking(
+                            "tencent", raw, request, sectors=True, paginate_locally=True
+                        ),
+                        fallback_on_empty=True,
+                    )
+                )
             return candidates
         if isinstance(request, StockMoneyFlowHistoryRequest):
             return [
@@ -543,7 +587,17 @@ class PublicStockRouter:
                     eastmoney.stock_money_flow_intraday,
                     request,
                     lambda raw: normalize_stock_money_flow("eastmoney", raw, request),
-                )
+                    fallback_on_empty=True,
+                ),
+                _candidate(
+                    "tencent",
+                    "tx_money_flow_intraday",
+                    tencent.stock_money_flow_intraday,
+                    request,
+                    lambda raw: normalize_tencent_stock_money_flow_intraday(
+                        raw, request
+                    ),
+                ),
             ]
         if isinstance(request, SectorMoneyFlowRequest):
             candidates = [

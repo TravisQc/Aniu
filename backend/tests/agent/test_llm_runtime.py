@@ -638,6 +638,44 @@ async def test_chat_call_logs_message_tool_and_output_sizes(caplog) -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_loop_logs_rejected_model_request_after_tool_result(caplog) -> None:
+    class RejectingClient:
+        async def chat(self, **kwargs) -> dict[str, object]:
+            raise LLMIntegrationError(
+                "bad response status code 400",
+                status_code=400,
+                request_id="req-provider-400",
+            )
+
+    context = make_context(with_runtime=True, llm_client=RejectingClient())
+    caplog.set_level(logging.WARNING, logger="backend.agent.kernel.llm_runtime")
+
+    with pytest.raises(AgentIntegrationError, match="bad response status code 400"):
+        await generate_tool_loop_response(
+            context,
+            label="Run",
+            messages=[
+                {"role": "user", "content": "查询日线"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "kline-1", "name": "query_kline", "arguments": {}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "kline-1", "content": "{}"},
+            ],
+            tools=[{"name": "query_kline"}],
+        )
+
+    records = [row for row in caplog.records if row.message == "llm_call_failed"]
+    assert len(records) == 1
+    assert records[0].status_code == 400
+    assert records[0].provider_request_id == "req-provider-400"
+    assert records[0].tool_result_count == 1
+
+
+@pytest.mark.asyncio
 async def test_text_call_logs_unexpected_client_failure(caplog) -> None:
     class BrokenClient:
         async def generate_text(self, **kwargs) -> str:

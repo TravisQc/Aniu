@@ -61,6 +61,7 @@ class SinaAdapter(FixedPublicAdapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         scale = {
+            "1m": 1,
             "5m": 5,
             "15m": 15,
             "30m": 30,
@@ -74,14 +75,15 @@ class SinaAdapter(FixedPublicAdapter):
             if request.period.endswith("m")
             else "sina_price_history"
         )
+        use_money_api = request.period.endswith("m") and request.period != "1m"
         origin = (
             "https://money.finance.sina.com.cn"
-            if request.period.endswith("m")
+            if use_money_api
             else "https://quotes.sina.cn"
         )
         path = (
             "/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
-            if request.period.endswith("m")
+            if use_money_api
             else "/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
         )
         params = {
@@ -99,6 +101,34 @@ class SinaAdapter(FixedPublicAdapter):
             cancellation_token=cancellation_token,
             headers=public_headers(referer="https://finance.sina.com.cn/"),
         )
+
+    async def minute_kline_qfq(
+        self,
+        request: KlineRequest,
+        *,
+        timeout_seconds: float,
+        cancellation_token: AbortSignal | None,
+    ) -> object:
+        rows = await self.kline(
+            request,
+            timeout_seconds=timeout_seconds,
+            cancellation_token=cancellation_token,
+        )
+        if rows is None or rows == []:
+            return {"bars": rows}
+
+        symbol = _sina_symbol(request.symbol)
+        factors = await self._text(
+            operation=request.operation,
+            endpoint="sina_qfq_factors",
+            url=f"https://finance.sina.com.cn/realstock/company/{symbol}/qfq.js",
+            parameters={"symbol": symbol},
+            timeout_seconds=timeout_seconds,
+            cancellation_token=cancellation_token,
+            headers=public_headers(referer="https://finance.sina.com.cn/"),
+            parser=lambda source: _parse_qfq_factors(source, symbol),
+        )
+        return {"bars": rows, "factors": factors}
 
     async def stock_ranking(
         self,
@@ -277,6 +307,14 @@ class SinaAdapter(FixedPublicAdapter):
                 encoding="gbk",
             )
         }
+
+
+def _parse_qfq_factors(source: str, symbol: str) -> object:
+    assignment, _, value = source.lstrip("\ufeff").partition("=")
+    if assignment.split() != ["var", f"{symbol}qfq"]:
+        raise ValueError("新浪前复权因子响应标的无效。")
+    parsed, _ = json.JSONDecoder().raw_decode(value.lstrip())
+    return parsed
 
 
 def _sina_symbol(symbol: str) -> str:

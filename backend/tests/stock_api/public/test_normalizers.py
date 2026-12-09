@@ -8,6 +8,7 @@ from backend.stock_api.public.contracts import (
     IndexKlineRequest,
     IndexQuoteRequest,
     IndustryComparisonRequest,
+    IntradayRequest,
     KlineRequest,
     MarketReportsRequest,
     NewsFeedRequest,
@@ -37,6 +38,7 @@ from backend.stock_api.public.normalizers.content import (
 from backend.stock_api.public.normalizers.market import (
     normalize_breadth,
     normalize_index_quotes,
+    normalize_intraday,
     normalize_kline,
     normalize_ranking,
 )
@@ -74,6 +76,29 @@ def test_index_quotes_accept_index_symbols_and_keep_partial_batches() -> None:
     assert partial.data["unavailable_symbols"] == ["399006.SZ"]
     assert partial.degraded is True
     assert "未返回有效数据：399006.SZ。" in partial.warnings
+
+
+def test_eastmoney_intraday_accumulates_minute_totals_within_each_day() -> None:
+    result = normalize_intraday(
+        "eastmoney",
+        {
+            "data": {
+                "preClose": 9.8,
+                "trends": [
+                    "2026-12-08 09:30,10,10,10,10,2,2000,10",
+                    "2026-12-08 09:31,10,11,11,10,1,1100,10.333",
+                    "2026-12-09 09:30,12,12,12,12,1,1200,12",
+                ],
+            }
+        },
+        IntradayRequest("002164", days=5),
+    )
+
+    points = result.data["points"]
+    assert isinstance(points, list)
+    assert [point["cumulative_volume_shares"] for point in points] == [200, 300, 100]
+    assert [point["cumulative_amount"] for point in points] == [2000, 3100, 1200]
+    assert [point["average_price"] for point in points] == [10, 10.333, 12]
 
 
 def test_eastmoney_index_trends_normalize_as_one_minute_kline() -> None:
