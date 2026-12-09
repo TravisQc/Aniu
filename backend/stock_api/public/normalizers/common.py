@@ -56,6 +56,18 @@ def number(value: object) -> float | int | None:
     return int(parsed) if parsed.is_integer() else parsed
 
 
+def split_line(value: object, separator: str) -> list[str]:
+    if isinstance(value, str):
+        return (
+            value.strip().split(separator)
+            if separator == ","
+            else re.split(separator, value.strip())
+        )
+    if isinstance(value, list):
+        return [text(item) for item in value]
+    return []
+
+
 def first_value(row: JsonRecord, *keys: str) -> object | None:
     for key in keys:
         value = row.get(key)
@@ -267,5 +279,6 @@ __all__ = [
     "number",
     "require_items",
     "sampled",
+    "split_line",
     "text",
 ]
