@@ -1,18 +1,6 @@
 import { spawnSync } from "node:child_process";
 
-const ALLOWED_ADVISORIES = new Map([
-  [
-    "https://github.com/advisories/GHSA-qwww-vcr4-c8h2",
-    {
-      packages: new Set(["react-router", "react-router-dom"]),
-      trackingUrl:
-        "https://github.com/remix-run/react-router/security/advisories/GHSA-qwww-vcr4-c8h2",
-      reason:
-        "RSC APIs are not used by this Vite client-only application; the upstream advisory marks 7.18.2 as patched",
-      expiresOn: "2026-12-31",
-    },
-  ],
-]);
+const ALLOWED_ADVISORIES = new Map();
 const BLOCKING_SEVERITIES = new Set(["high", "critical"]);
 
 const npmCliPath = process.env.npm_execpath;
